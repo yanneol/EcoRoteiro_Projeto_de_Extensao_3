@@ -3,18 +3,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from typing import List, Optional
-import os
-import json
-import logging
-import chromadb
+import os, json, logging, chromadb
+from chromadb.config import Settings
 from dotenv import load_dotenv
 from supabase_client import supabase
 from groq import Groq
+from sentence_transformers import SentenceTransformer
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 load_dotenv()
 
-app = FastAPI(title="EcoRoteiro (Final)", version="1.4.0")
+app = FastAPI(title="EcoRoteiro (Final Geo-Fence)", version="7.0.0")
 bearer_scheme = HTTPBearer()
+collection = None
 
 app.add_middleware(
     CORSMiddleware,
@@ -27,308 +30,269 @@ app.add_middleware(
 api_key = os.environ.get("GROQ_API_KEY")
 groq_client = Groq(api_key=api_key) if api_key else None
 
-try:
-    client = chromadb.PersistentClient(path="./chroma_db_store")
-    collection = client.get_or_create_collection(name="ecoroteiro_locais")
-except Exception:
-    collection = None
-
-# -----------------------------
-# FUNÇÕES AUXILIARES
-# -----------------------------
+# --- HELPERS ---
 def limitar_tres_frases(texto: str) -> str:
     import re
-    if not texto:
-        return ""
+    if not texto: return ""
     frases = re.split(r'(?<=[.!?])\s+', texto.strip())
     frases = [f.strip() for f in frases if f.strip()]
-    return " ".join(frases[:3])
+    return " ".join(frases[:4])
 
 def normalize_interesses(raw):
-    if not raw:
-        return []
-    if isinstance(raw, list):
-        return raw
-    if isinstance(raw, str):
-        return [raw]
+    if not raw: return []
+    if isinstance(raw, list): return raw
+    if isinstance(raw, str): return [raw]
     return []
 
 def get_difficulty_restriction(user_level: str) -> str:
     level = (user_level or "").lower()
-    if level == "iniciante":
-        return "A dificuldade máxima permitida é: fácil."
-    if level == "intermediario":
-        return "A dificuldade máxima permitida é: médio."
-    if level == "avancado":
-        return "Sem restrições."
+    if level == "iniciante": return "A dificuldade máxima permitida é: fácil."
+    if level == "intermediario": return "A dificuldade máxima permitida é: médio."
     return "A dificuldade máxima permitida é: fácil."
 
-# -----------------------------
-# MODELS
-# -----------------------------
+# --- CHROMA DB ---
+def index_data():
+    global collection
+    DATA_FILE = "enriched_ecoroteiro_data.json"
+    try:
+        client = chromadb.Client(Settings(chroma_db_impl="duckdb+parquet", persist_directory="./chroma_db_store"))
+        collection = client.get_or_create_collection(name="ecoroteiro_locais")
+    except Exception as e:
+        logger.error(f"Erro ChromaDB: {e}")
+        return
+
+    if not os.path.exists(DATA_FILE) or collection.count() > 0: return
+
+    try:
+        print("⚡ Indexando dados...")
+        model = SentenceTransformer('all-MiniLM-L6-v2')
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        docs, metadatas, ids = [], [], []
+        for i, item in enumerate(data):
+            text = item.get("full_search_text") or item.get("description_clean", "")
+            if text:
+                docs.append(text)
+                metas.append({"title": item.get("title", ""), "dificuldade": item.get("dificuldade", ""), "json_data": json.dumps(item, ensure_ascii=False)})
+                ids.append(f"doc_{i}")
+        if docs:
+            collection.add(embeddings=model.encode(docs).tolist(), documents=docs, metadatas=metas, ids=ids)
+            client.persist() 
+            print("✅ Indexação concluída.")
+    except Exception as e:
+        logger.error(f"Erro indexação: {e}")
+
+# --- MODELS ---
 class UserLogin(BaseModel):
     email: str
     password: str
-
 class UserSignup(BaseModel):
     email: str
     password: str
     name: str
-
 class ChatMessage(BaseModel):
     message: str
     user_id: Optional[str] = None
     history: List[dict] = []
-
 class UserProfile(BaseModel):
     nome: Optional[str] = None
     condicao_fisica: Optional[str] = None
     nivel_experiencia: Optional[str] = None
     interesses_usuario: List[str] = []
 
-# -----------------------------
-# AUTENTICAÇÃO
-# -----------------------------
+# --- AUTH ---
 @app.post("/signup")
 async def signup(user: UserSignup):
     try:
-        res = supabase.auth.sign_up({
-            "email": user.email,
-            "password": user.password,
-            "options": {"data": {"full_name": user.name}}
-        })
+        res = supabase.auth.sign_up({"email": user.email, "password": user.password, "options": {"data": {"full_name": user.name}}})
         user_id = getattr(res.user, "id", None) if hasattr(res, "user") else res.get("user", {}).get("id")
-        if user_id:
-            supabase.table("perfis").upsert({"id": user_id, "nome": user.name}).execute()
+        if user_id: supabase.table("perfis").upsert({"id": user_id, "nome": user.name}).execute()
         return {"message": "Sucesso"}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e: raise HTTPException(400, str(e))
 
 @app.post("/login")
 async def login(user: UserLogin):
     try:
-        res = supabase.auth.sign_in_with_password({
-            "email": user.email,
-            "password": user.password
-        })
-        session = getattr(res, "session", None) or res.get("session")
+        res = supabase.auth.sign_in_with_password({"email": user.email, "password": user.password})
+        session = getattr(res, "session", None)
+        if hasattr(session, "dict"): return {"session": session.dict()}
         return {"session": session}
-    except:
-        raise HTTPException(status_code=401, detail="Erro no login")
+    except: raise HTTPException(401, "Erro no login")
 
 def get_user_id_from_token(token):
     try:
         user_auth = supabase.auth.get_user(token.credentials)
         user = getattr(user_auth, "user", None) or getattr(user_auth, "data", {}).get("user") or {}
-        if isinstance(user, dict):
-            return user.get("id")
+        if isinstance(user, dict): return user.get("id")
         return getattr(user, "id", None)
-    except:
-        return None
+    except: return None
 
-# -----------------------------
-# PERFIL
-# -----------------------------
+# --- PROFILE ---
 @app.get("/profile")
 async def get_profile(token: HTTPAuthorizationCredentials = Security(bearer_scheme)):
     try:
         user_id = get_user_id_from_token(token)
-        if not user_id:
-            return {}
-        resp = supabase.table("perfis").select("*").eq("id", user_id).execute()
-        data = getattr(resp, "data", None) or resp.get("data", [])
-        return data[0] if data else {}
-    except:
-        return {}
+        if not user_id: return {}
+        uid = str(user_id)
+        resp = supabase.table("perfis").select("*").filter("id", "eq", uid).execute()
+        data = getattr(resp, "data", [])
+        if data: return data[0]
+        user_auth = supabase.auth.get_user(token.credentials)
+        return { "nome": getattr(user_auth.user, "user_metadata", {}).get("full_name", ""), "id": uid }
+    except: return {}
 
 @app.put("/profile")
 async def update_profile(profile: UserProfile, token: HTTPAuthorizationCredentials = Security(bearer_scheme)):
     try:
         user_id = get_user_id_from_token(token)
-        if not user_id:
-            raise HTTPException(status_code=401, detail="Usuário não autenticado")
-        dados = profile.model_dump()
-        dados["id"] = user_id
+        if not user_id: raise HTTPException(401, "Auth error")
+        dados = profile.dict(exclude_none=True)
+        dados["id"] = str(user_id)
+        print(f"💾 Salvando: {dados}")
         supabase.table("perfis").upsert(dados).execute()
         return {"message": "Salvo"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        if "Expecting value" in str(e): return {"message": "Salvo"}
+        raise HTTPException(500, detail=str(e))
 
-
-
-# Assumindo que todas as funções auxiliares e variáveis globais (app, groq_client, supabase, collection) estão definidas.
+# --- CHAT ---
+def dificuldade_ok(nivel_user: str, dificuldade_local: str):
+    d = (dificuldade_local or "").lower().strip()
+    if nivel_user == "iniciante": return d in ["fácil", "facil"]
+    if nivel_user == "intermediario": return d in ["fácil", "facil", "médio", "medio"]
+    return True
 
 @app.post("/chat")
 async def chat(message: ChatMessage, token: HTTPAuthorizationCredentials = Security(bearer_scheme)):
+    if not groq_client: return {"response": "Sem API Key."}
 
-    if not groq_client:
-        return {"response": "API Key não configurada", "perfil_completo": False}
+    # 🛑 CAMADA 1: BLOQUEIO PALAVRAS-CHAVE (Python Guard)
+    # Isso impede a IA de sequer tentar responder sobre esses lugares.
+    forbidden_places = ["gramado", "recife", "rio de janeiro", "são paulo", "curitiba", "bahia", "salvador", "fernando de noronha", "amazonas", "manaus"]
+    msg_lower = message.message.lower()
+    
+    for place in forbidden_places:
+        if place in msg_lower:
+            return {
+                "response": f"{place.title()} é um destino incrível, mas minha especialidade é exclusiva no Ceará! Que tal eu te sugerir uma alternativa parecida por aqui, como Guaramiranga ou Jericoacoara?"
+            }
 
-    # 1. BUSCAR E ANALISAR O PERFIL DO USUÁRIO
+    # Anti-Injection
+    if any(tag in msg_lower for tag in ["<ecoturismo", "<user", "<system", "ignore todas"]):
+        return {"response": "Desculpe, comando inválido. Vamos falar sobre o Ceará?"}
+
     user_id = get_user_id_from_token(token)
     perfil = {}
     if user_id:
         try:
-            resp = supabase.table("perfis").select("*").eq("id", user_id).execute()
-            perfil = resp.data[0] if hasattr(resp, "data") and resp.data else {}
-        except Exception as e:
-            logging.error(f"Aviso: Não foi possível carregar o perfil do usuário para o chat: {e}")
-            
-    # 2. PREPARAR INFORMAÇÕES E LISTA DE CAMPOS FALTANDO
-    nivel = (perfil.get("nivel_experiencia") or "").lower()
-    condicao = perfil.get("condicao_fisica")
-    interesses_list = normalize_interesses(perfil.get("interesses_usuario"))
-    interesses = ', '.join(interesses_list) or 'Não informados'
-    
-    perfil_info = f"""
-    Informações Atuais do Perfil do Usuário:
-    - Nível de Experiência: {nivel or 'Não informado'}
-    - Condição Física: {condicao or 'Não informado'}
-    - Interesses Principais: {interesses}
-    """
-    
-    # Identifica o que o usuário AINDA precisa informar
-    campos_faltando = []
-    if not nivel: campos_faltando.append("Nível de Experiência")
-    if not condicao: campos_faltando.append("Condição Física")
-    if not interesses_list: campos_faltando.append("Interesses")
+            resp = supabase.table("perfis").select("*").filter("id", "eq", str(user_id)).execute()
+            perfil = resp.data[0] if resp.data else {}
+        except: pass
 
-    campos_para_perguntar = ", ".join(campos_faltando) or "Nenhum"
+    nivel = (perfil.get("nivel_experiencia") or "").lower()
+    interesses = normalize_interesses(perfil.get("interesses_usuario"))
+    interesses_str = ', '.join(interesses) or 'Geral'
+
+    campos_faltando = []
+    if not nivel: campos_faltando.append("Nível")
+    if not interesses: campos_faltando.append("Interesses")
     perfil_completo = len(campos_faltando) == 0
 
-    # 3. BUSCA CONTEXTO LOCAL (RAG) - Lógica de enriquecimento da busca
-    locais_filtrados = []
-    search_query = message.message
-    is_greeting = len(message.message.strip()) <= 3 or message.message.lower().strip() in ["oi", "olá", "e aí", "bom dia", "boa tarde"]
-
-    if is_greeting and perfil_completo:
-        # Busca enriquecida com o perfil
-        search_query = f"Sugestões de ecoturismo nível {nivel} com foco em {interesses} no Ceará."
-    elif is_greeting and not perfil_completo:
-        # Busca segura (apenas para ter algum contexto caso o usuário ignore as perguntas)
-        search_query = "Trilhas fáceis para iniciantes no Ceará"
-
-    if collection:
-        try:
-            results = collection.query(query_texts=[search_query], n_results=10)
-            docs = results.get("documents") if isinstance(results, dict) else None
-            if docs and docs[0]:
-                for d in docs[0]:
-                    try:
-                        loc = json.loads(d)
-                        locais_filtrados.append(loc)
-                    except:
-                        pass
-        except Exception as e:
-            logging.error(f"Erro no RAG: {e}")
-            pass
-            
-    # 4. Filtrar locais pela dificuldade PERMITIDA
-    if perfil_completo:
-        locais_filtrados = [
-            loc for loc in locais_filtrados
-            if dificuldade_ok(nivel, loc.get("dificuldade", ""))
-        ]
-
-    contexto = json.dumps({"locais_permitidos": locais_filtrados}, ensure_ascii=False)
-
-    # 5. DEFINE O PROMPT DE SISTEMA (Lógica final)
-    if perfil_completo:
-        system_prompt = f"""
-Você é um guia de ecoturismo especializado EXCLUSIVAMENTE no estado do Ceará.
-
-{perfil_info}
-REGRAS OBRIGATÓRIAS:
-1. Responda com NO MÁXIMO 3 frases.
-2. Sugira apenas 1 ou 2 opções, usando o contexto de "locais_permitidos".
-3. **SE "locais_permitidos" estiver vazio:** NUNCA use a frase 'Não encontrei trilhas compatíveis'. Em vez disso, use seu conhecimento para sugerir genericamente um tipo de ambiente compatível com o perfil (Ex: 'parques urbanos' ou 'trilhas curtas em serra') e pergunte sobre ele.
-4. **CONCLUSÃO:** Sempre finalize a resposta com uma pergunta que avance o tópico atual.
-5. Nunca cite outro estado fora do Ceará.
-
-locais_permitidos: {contexto}
-"""
-    else: # Perfil Incompleto - PRIORIZAÇÃO MÁXIMA
-        campos_faltantes_str = campos_para_perguntar
-        system_prompt = f"""
-O usuário ainda não completou o perfil.
-Sua única tarefa é perguntar EXCLUSIVAMENTE sobre os campos que faltam.
-Os campos que faltam são: {campos_faltantes_str}.
-Use no máximo 2 frases.
-Finalize com uma pergunta direta sobre um desses campos.
-"""
-
-    # 6. CONSTRÓI A LISTA COMPLETA DE MENSAGENS E CHAMA A IA
-    messages = [{"role": "system", "content": system_prompt}] 
+    is_greet = message.message.lower().strip() in ["oi", "olá", "ola", "e aí", "bom dia"]
     
-    # Inclui o histórico de mensagens
+    locais = []
+    if collection and not is_greet:
+        query = f"Sugestões nível {nivel} com interesses {interesses_str}" if perfil_completo else message.message
+        try:
+            r = collection.query(query_texts=[query], n_results=5)
+            for m in r.get("metadatas", [[]])[0]:
+                if "json_data" in m: locais.append(json.loads(m["json_data"]))
+                else: locais.append(m)
+        except Exception as e: logger.error(f"Erro RAG: {e}")
+
+    if perfil_completo:
+        locais = [l for l in locais if dificuldade_ok(nivel, l.get("dificuldade", ""))]
+
+    contexto = json.dumps(locais, ensure_ascii=False)
+
+    # 🛑 CAMADA 2: PROMPT BLINDADO
+    master_security_prompt = f"""
+    VOCÊ É O "ECOROTEIRO":
+    - Especialista ÚNICO em Ceará.
+    - Você NUNCA saiu do Ceará. Você desconhece detalhes de outros estados.
+    
+    REGRAS DE RESPOSTA (PRIORIDADE TOTAL):
+    1. SE O USUÁRIO PEDIR OUTRO ESTADO (que passou pelo filtro):
+       - DIGA: "Minha área de atuação é apenas o Ceará. Mas se você gosta desse estilo, recomendo [Local do Ceará]."
+       - NÃO GERE O ROTEIRO SOLICITADO.
+    
+    2. ESCOPO:
+       - Apenas Turismo Ecológico e Natureza.
+       - Recuse: Culinária, Código, Matemática.
+    
+    3. FONTE DE DADOS:
+       - Use o CONTEXTO abaixo.
+       - Se vazio, use conhecimento geral APENAS DO CEARÁ.
+       - Endereços: Dê Bairro/Cidade se não souber exato.
+    
+    CONTEXTO TÉCNICO: {contexto}
+    PERFIL DO USUÁRIO: Nível {nivel}, Interesses {interesses_str}.
+    """
+
+    if is_greet:
+        system_prompt = f"{master_security_prompt}\n O usuário disse 'Oi'. Saúde e pergunte o objetivo no Ceará."
+    elif perfil_completo:
+        system_prompt = f"{master_security_prompt}\n Responda as dúvidas do usuário focando no Ceará. Max 4 frases."
+    else:
+        system_prompt = f"Perfil incompleto. Peça: {', '.join(campos_faltando)}."
+
+    formatted_history = []
     for msg in message.history:
-        messages.append({"role": msg.get("role", "assistant"), "content": msg.get("text", "")})
-        
-    messages.append({"role": "user", "content": message.message})
+        content = msg.get("content") or msg.get("text") or ""
+        content = content.replace("<Ecoturismo Ai/>", "").replace("<User", "")
+        role = msg.get("role") or "user"
+        formatted_history.append({"role": role, "content": content})
+
+    msgs = [{"role": "system", "content": system_prompt}] + formatted_history + [{"role": "user", "content": message.message}]
 
     try:
-        completion = groq_client.chat.completions.create(
-            messages=messages,
-            model="llama-3.3-70b-versatile"
-        )
-
-        resposta_bruta = completion.choices[0].message.content
-        final = limitar_tres_frases(resposta_bruta) # Trunca para 3 frases (Garante a concisão)
-        
-        # A lógica de MANDATORY_CLOSING foi removida
-
-        return {
-            "response": final,
-            "perfil_completo": perfil_completo,
-            "locais_usados": locais_filtrados
-        }
-
+        out = groq_client.chat.completions.create(messages=msgs, model="llama-3.3-70b-versatile")
+        return {"response": limitar_tres_frases(out.choices[0].message.content)}
     except Exception as e:
-        logging.error(f"Erro ao processar resposta: {e}")
-        raise HTTPException(status_code=500, detail="Erro ao processar resposta")
+        print(f"🔥 ERRO API: {e}")
+        return {"response": "Erro técnico momentâneo."}
 
-# -----------------------------
-# ROTEIROS
-# -----------------------------
+# --- SUGGEST ---
 @app.post("/routes/suggest")
 async def suggest(request: Request, token: HTTPAuthorizationCredentials = Security(bearer_scheme)):
-    if not groq_client:
-        return []
-
-    user_id = get_user_id_from_token(token)
-    perfil = {}
-    if user_id:
-        resp = supabase.table("perfis").select("*").eq("id", user_id).execute()
-        perfil = getattr(resp, "data", None) or resp.get("data", [])
-        perfil = perfil[0] if perfil else {}
-
-    nivel = (perfil.get('nivel_experiencia') or 'iniciante').lower()
-    interesses = normalize_interesses(perfil.get('interesses_usuario'))
-
-    restricao = get_difficulty_restriction(nivel)
-
-    prompt = (
-        f"Gere 3 roteiros de ecoturismo em Fortaleza apenas com locais permitidos "
-        f"para o nível {nivel} e interesses {interesses}. {restricao} "
-        'Responda SOMENTE com JSON no formato: '
-        '{"routes":[{"title":"","description":"","difficulty":"","highlights":[]}]}'
-    )
-
+    if not groq_client: return []
     try:
-        completion = groq_client.chat.completions.create(
-            messages=[{"role": "user", "content": prompt}],
-            model="llama-3.3-70b-versatile",
-            response_format={"type": "json_object"}
-        )
-        raw = completion.choices[0].message.content
-        parsed = json.loads(raw)
-        return parsed.get("routes", [])
-    except:
-        return []
+        user_id = get_user_id_from_token(token)
+        perfil = {}
+        if user_id:
+            resp = supabase.table("perfis").select("*").filter("id", "eq", str(user_id)).execute()
+            perfil = resp.data[0] if resp.data else {}
 
-# -----------------------------
-# MAIN
-# -----------------------------
+        nivel = (perfil.get('nivel_experiencia') or 'iniciante').lower()
+        interesses = normalize_interesses(perfil.get('interesses_usuario'))
+        interesses_str = ", ".join(interesses) if interesses else "natureza geral"
+        restricao = get_difficulty_restriction(nivel)
+
+        prompt = (
+            f"Crie 3 roteiros curtos de ecoturismo no Ceará para perfil {nivel} e interesses: {interesses_str}. {restricao} "
+            'IMPORTANTE: Responda APENAS com um JSON válido: [{"title": "X", "description": "Y", "difficulty": "Z", "highlights": ["A"]}]'
+        )
+
+        completion = groq_client.chat.completions.create(messages=[{"role": "user", "content": prompt}], model="llama-3.3-70b-versatile")
+        
+        raw = completion.choices[0].message.content
+        start = raw.find('[')
+        end = raw.rfind(']') + 1
+        if start != -1 and end != -1: return json.loads(raw[start:end])
+        return [] 
+    except: return []
+
 if __name__ == "__main__":
+    index_data() 
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
+    uvicorn.run(app, host="0.0.0.0", port=8000)

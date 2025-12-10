@@ -17,11 +17,14 @@ const Profile: React.FC = () => {
   const [nivelExperiencia, setNivelExperiencia] = useState('');
   const [interessesUsuario, setInteressesUsuario] = useState<string[]>([]);
 
-  // 1. CARREGAR DADOS
+  // 1. CARREGAR DADOS AO ABRIR A PÁGINA
   useEffect(() => {
     const fetchProfile = async () => {
       const token = localStorage.getItem('accessToken');
-      if (!token) { navigate('/login'); return; }
+      if (!token) { 
+        navigate('/login'); 
+        return; 
+      }
 
       try {
         const response = await fetch('http://localhost:8000/profile', {
@@ -31,18 +34,22 @@ const Profile: React.FC = () => {
 
         if (response.ok) {
           const data = await response.json();
+          console.log("Perfil carregado:", data); // Debug para ver se os dados chegaram
+
+          // Preenche os campos com o que veio do banco
           if (data) {
-            // Garante que o nome venha, ou deixa vazio para você preencher
-            setNome(data.nome || '');
+            if (data.nome) setNome(data.nome);
             if (data.condicao_fisica) setCondicaoFisica(data.condicao_fisica);
             if (data.nivel_experiencia) setNivelExperiencia(data.nivel_experiencia);
             if (data.interesses_usuario) {
+               // Garante que é uma lista (array), mesmo se vier diferente
                setInteressesUsuario(Array.isArray(data.interesses_usuario) ? data.interesses_usuario : []);
             }
           }
         }
       } catch (error) {
-        console.error("Erro ao carregar perfil:", error);
+        console.error("Erro ao buscar perfil:", error);
+        toast.error("Não foi possível carregar seus dados.");
       } finally {
         setIsLoading(false);
       }
@@ -55,9 +62,8 @@ const Profile: React.FC = () => {
   const handleUpdateProfile = async (event: React.FormEvent) => {
     event.preventDefault();
     
-    // Validação básica
     if (!nome.trim()) {
-        toast.error("O nome não pode ficar vazio.");
+        toast.error("O nome é obrigatório.");
         return;
     }
 
@@ -65,8 +71,9 @@ const Profile: React.FC = () => {
     const token = localStorage.getItem('accessToken');
 
     try {
+      // Prepara o pacote de dados para enviar
       const payload = {
-        nome: nome, // Agora manda o nome que você digitou/editou
+        nome: nome, 
         condicao_fisica: condicaoFisica,
         nivel_experiencia: nivelExperiencia,
         interesses_usuario: interessesUsuario
@@ -82,12 +89,17 @@ const Profile: React.FC = () => {
       });
 
       if (response.ok) {
-        toast.success('Perfil salvo com sucesso!');
+        toast.success('Perfil atualizado com sucesso!');
         
-        // Atualiza o nome no cache do navegador para o menu mudar na hora
-        localStorage.setItem('userName', nome);
-        window.dispatchEvent(new Event('userUpdated'));
+        // Atualiza o nome no cache do navegador para o menu mudar instantaneamente
+        if (nome) {
+            localStorage.setItem('userName', nome);
+            window.dispatchEvent(new Event('userUpdated'));
+        }
         
+        // Opcional: Redirecionar para o Dashboard após salvar
+        // Se quiser ficar na tela, remova esta linha abaixo
+        setTimeout(() => navigate('/dashboard'), 1000);
       } else {
         throw new Error('Falha ao salvar');
       }
@@ -114,14 +126,14 @@ const Profile: React.FC = () => {
         
         <form onSubmit={handleUpdateProfile} className="space-y-8">
           
-          {/* MUDANÇA AQUI: Campo Nome agora é editável */}
+          {/* CAMPO NOME (Agora editável) */}
           <div className="space-y-2">
              <label className="block text-sm font-semibold text-gray-700 dark:text-gray-300">Seu Nome</label>
              <input 
                 value={nome} 
                 onChange={e => setNome(e.target.value)}
                 className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:bg-gray-700 dark:border-gray-600 dark:text-white outline-none focus:border-nature-emerald focus:ring-2 focus:ring-nature-emerald/20 transition-all"
-                placeholder="Digite seu nome"
+                placeholder="Seu nome completo"
                 required
              />
           </div>
