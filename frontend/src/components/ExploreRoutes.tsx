@@ -10,6 +10,7 @@ interface Local {
   interesses: string[];
 }
 
+// --- FUNÇÃO PARA ESCOLHER A COR DA DIFICULDADE ---
 const getDifficultyColor = (difficulty: string) => {
   switch (difficulty.toLowerCase()) {
     case 'fácil':
@@ -21,6 +22,25 @@ const getDifficultyColor = (difficulty: string) => {
     default:
       return 'bg-gray-400 text-gray-800';
   }
+};
+
+// --- NOVA FUNÇÃO: ESCOLHE A IMAGEM PELO NOME ---
+// O navegador busca automaticamente na pasta 'public' quando começamos com '/'
+const getRouteImage = (nome: string) => {
+  const n = nome ? nome.toLowerCase() : "";
+
+  if (n.includes('cocó') || n.includes('coco')) return "/images_local/imagens_das_trilhas/parque_do_coco.png";
+  if (n.includes('sabiaguaba')) return "/images_local/imagens_das_trilhas/sabiaguaba-2.jpg";
+  if (n.includes('curió') || n.includes('curio')) return "/images_local/imagens_das_trilhas/Curio.jpg";
+  if (n.includes('engenhoca')) return "/images_local/imagens_das_trilhas/engenhoca.jpg";
+  if (n.includes('pacoti')) return "/images_local/imagens_das_trilhas/RIO-PACOTI.png";
+  if (n.includes('cauípe') || n.includes('cauipe')) return "/images_local/imagens_das_trilhas/lagoa-do-cauipe-1.webp";
+  if (n.includes('rajada')) return "/images_local/imagens_das_trilhas/trilha_pedra_da_rajada.jpg";
+  if (n.includes('aratanha')) return "/images_local/imagens_das_trilhas/aratanha.jpg";
+  if (n.includes('botânico') || n.includes('botanico')) return "/images_local/imagens_das_trilhas/botanico.jpg";
+
+  // Fallback (foto genérica se não achar o nome)
+  return "https://images.unsplash.com/photo-1549479361-b4fa01b81609?auto=format&fit=crop&w=800&q=80";
 };
 
 const ExploreRoutes: React.FC = () => {
@@ -48,13 +68,11 @@ const ExploreRoutes: React.FC = () => {
     setLoading(false);
   }, []);
 
-  // Função para extrair a lista única de interesses
   const getUniqueInteresses = (): string[] => {
     const allInteresses = locais.flatMap((local) => local.interesses);
     return [...new Set(allInteresses)].sort();
   };
 
-  // FUNÇÃO QUE DISPARA A BUSCA
   const handleSearch = () => {
     setActiveSearchTerm({
       nome: inputNome.toLowerCase(),
@@ -63,7 +81,6 @@ const ExploreRoutes: React.FC = () => {
     });
   };
 
-  // FUNÇÃO QUE LIMPA TUDO
   const handleClear = () => {
     setInputNome('');
     setInputDificuldade('');
@@ -71,36 +88,29 @@ const ExploreRoutes: React.FC = () => {
     setActiveSearchTerm({ nome: '', dificuldade: '', tipo: '' });
   };
 
-  // LÓGICA DE FILTRAGEM (3 CRITÉRIOS)
   const filteredLocais = locais.filter((local) => {
     const searchNome = activeSearchTerm.nome;
     const searchDificuldade = activeSearchTerm.dificuldade;
     const searchTipo = activeSearchTerm.tipo;
 
-    // 1. Nome/Descrição
     const matchesNome =
       local.nome.toLowerCase().includes(searchNome) ||
       local.descricao.toLowerCase().includes(searchNome);
 
-    // 2. Dificuldade
     const matchesDificuldade =
       !searchDificuldade || local.dificuldade.toLowerCase() === searchDificuldade;
 
-    // 3. Tipo (Interesses)
     const matchesTipo =
       !searchTipo ||
       local.interesses.some((interesse) => interesse.toLowerCase() === searchTipo);
 
-    // Sem filtros ativos, retorna tudo
     if (!searchNome && !searchDificuldade && !searchTipo) {
       return true;
     }
 
-    // Deve corresponder a TODOS os filtros ativos
     return matchesNome && matchesDificuldade && matchesTipo;
   });
 
-  // Lista de interesses únicos para popular o dropdown
   const uniqueInteresses = getUniqueInteresses();
 
   if (loading) {
@@ -120,15 +130,13 @@ const ExploreRoutes: React.FC = () => {
         Explore algumas opções de ecoturismo na região do Ceará.
       </p>
 
-      {/* CAMPOS DE PESQUISA E BOTÕES */}
+      {/* FILTROS */}
       <div className="mb-10 p-4 bg-white dark:bg-gray-800 rounded-xl shadow-lg border border-gray-100 dark:border-gray-700">
         <h3 className="text-xl font-bold text-gray-800 dark:text-white mb-4">
           Filtros de Roteiro
         </h3>
 
-        {/* Inputs em três colunas no desktop */}
         <div className="flex flex-col md:flex-row gap-4 mb-4">
-          {/* Busca por Nome/Descrição */}
           <input
             type="text"
             placeholder="Buscar por nome ou descrição..."
@@ -137,7 +145,6 @@ const ExploreRoutes: React.FC = () => {
             className="w-full md:w-1/2 px-4 py-3 rounded-lg border dark:border-gray-600 dark:bg-gray-700 dark:text-white focus:outline-none focus:border-nature-emerald"
           />
 
-          {/* Tipo/Interesses */}
           <select
             value={inputTipo}
             onChange={(e) => setInputTipo(e.target.value)}
@@ -151,7 +158,6 @@ const ExploreRoutes: React.FC = () => {
             ))}
           </select>
 
-          {/* Dificuldade */}
           <select
             value={inputDificuldade}
             onChange={(e) => setInputDificuldade(e.target.value)}
@@ -164,7 +170,6 @@ const ExploreRoutes: React.FC = () => {
           </select>
         </div>
 
-        {/* BOTÕES DE AÇÃO */}
         <div className="flex justify-start gap-4 mt-6">
           <button
             onClick={handleSearch}
@@ -189,12 +194,17 @@ const ExploreRoutes: React.FC = () => {
             className="group bg-white dark:bg-gray-800 rounded-3xl shadow-lg border border-gray-100 dark:border-gray-700 overflow-hidden hover:shadow-2xl transition-all duration-300 hover:-translate-y-1"
           >
             <div className="h-48 overflow-hidden relative">
+              
+              {/* --- AQUI ESTÁ A MÁGICA: Usando a função getRouteImage --- */}
               <img
-                src="https://images.unsplash.com/photo-1549479361-b4fa01b81609?auto=format&fit=crop&w=800&q=80"
+                src={getRouteImage(local.nome)}
                 alt={local.nome}
                 className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
+                onError={(e) => {
+                  e.currentTarget.src = "https://images.unsplash.com/photo-1549479361-b4fa01b81609?auto=format&fit=crop&w=800&q=80";
+                }}
               />
-              {/* Tag de Dificuldade */}
+
               <div
                 className={`absolute top-4 right-4 px-3 py-1 rounded-full text-xs font-bold ${getDifficultyColor(
                   local.dificuldade
@@ -212,7 +222,6 @@ const ExploreRoutes: React.FC = () => {
                 {local.descricao}
               </p>
 
-              {/* Tags de Interesses */}
               <div className="flex flex-wrap gap-2 mb-4">
                 {local.interesses.slice(0, 3).map((tag, idx) => (
                   <span
@@ -224,7 +233,6 @@ const ExploreRoutes: React.FC = () => {
                 ))}
               </div>
 
-              {/* Área de Ação */}
               <div className="flex justify-start">
                 <Link
                   to={`/route/${local.id}`}
@@ -238,7 +246,6 @@ const ExploreRoutes: React.FC = () => {
         ))}
       </div>
 
-      {/* Mensagem se não encontrar roteiros */}
       {filteredLocais.length === 0 && (
         <div className="text-center text-xl text-gray-500 dark:text-gray-400 mt-10">
           Nenhum roteiro encontrado. Tente outra busca.

@@ -10,8 +10,26 @@ interface Local {
     interesses: string[];
 }
 
+// --- FUNÇÃO PARA PEGAR A IMAGEM CORRETA NA PASTA PUBLIC ---
+const getRouteImage = (nome: string) => {
+  const n = nome ? nome.toLowerCase() : "";
+
+  if (n.includes('cocó') || n.includes('coco')) return "/images_local/imagens_das_trilhas/parque_do_coco.png";
+  if (n.includes('sabiaguaba')) return "/images_local/imagens_das_trilhas/sabiaguaba-2.jpg";
+  if (n.includes('curió') || n.includes('curio')) return "/images_local/imagens_das_trilhas/Curio.jpg";
+  if (n.includes('engenhoca')) return "/images_local/imagens_das_trilhas/engenhoca.jpg";
+  if (n.includes('pacoti')) return "/images_local/imagens_das_trilhas/RIO-PACOTI.png";
+  if (n.includes('cauípe') || n.includes('cauipe')) return "/images_local/imagens_das_trilhas/lagoa-do-cauipe-1.webp";
+  if (n.includes('rajada')) return "/images_local/imagens_das_trilhas/trilha_pedra_da_rajada.jpg";
+  if (n.includes('aratanha')) return "/images_local/imagens_das_trilhas/aratanha.jpg";
+  if (n.includes('botânico') || n.includes('botanico')) return "/images_local/imagens_das_trilhas/botanico.jpg";
+
+  // Fallback (foto genérica)
+  return "https://images.unsplash.com/photo-1549479361-b4fa01b81609?auto=format&fit=crop&w=800&q=80";
+};
+
 const getDifficultyColor = (difficulty: string) => {
-    switch (difficulty.toLowerCase()) {
+    switch (difficulty?.toLowerCase()) {
         case 'fácil': return 'bg-green-500';
         case 'médio': return 'bg-yellow-500';
         case 'difícil': return 'bg-red-500';
@@ -26,8 +44,8 @@ const RouteDetails: React.FC = () => {
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
-        // CORREÇÃO: Busca o roteiro no JSON estático pelo ID
-        const foundRoute = (localData as Local[]).find(local => local.id === id);
+        // Busca o roteiro no JSON estático pelo ID
+        const foundRoute = (localData as Local[]).find(local => local.id.toString() === id);
         
         if (foundRoute) {
             setRoute(foundRoute);
@@ -40,7 +58,6 @@ const RouteDetails: React.FC = () => {
     }
 
     if (!route) {
-        // Mensagem de erro que o usuário estava vendo, agora apenas se não encontrar mesmo.
         return (
             <div className="min-h-screen flex items-center justify-center pt-24 flex-col text-center p-4">
                 <h2 className="text-4xl font-bold text-red-600 mb-4">Roteiro Não Encontrado</h2>
@@ -63,10 +80,14 @@ const RouteDetails: React.FC = () => {
             <div className="bg-white dark:bg-gray-800 rounded-3xl shadow-xl overflow-hidden">
                 {/* Imagem de Destaque */}
                 <div className="h-96 relative">
+                    {/* AQUI ESTA A CORREÇÃO DA IMAGEM */}
                     <img
-                        src="https://images.unsplash.com/photo-1549479361-b4fa01b81609?auto=format&fit=crop&w=1920&q=80" 
+                        src={getRouteImage(route.nome)}
                         alt={route.nome}
                         className="w-full h-full object-cover"
+                        onError={(e) => {
+                            e.currentTarget.src = "https://images.unsplash.com/photo-1549479361-b4fa01b81609?auto=format&fit=crop&w=1920&q=80";
+                        }}
                     />
                     <div className="absolute inset-0 bg-black/30"></div>
                     <div className="absolute bottom-0 left-0 p-8">
@@ -85,7 +106,7 @@ const RouteDetails: React.FC = () => {
 
                     <h3 className="text-xl font-bold text-nature-emerald">Interesses Relacionados</h3>
                     <div className="flex flex-wrap gap-3">
-                        {route.interesses.map((tag, idx) => (
+                        {route.interesses?.map((tag, idx) => (
                             <span key={idx} className="bg-nature-mint/40 dark:bg-nature-emerald/20 text-nature-emerald dark:text-nature-light-green text-sm font-medium px-4 py-2 rounded-full shadow-sm">
                                 {tag}
                             </span>
